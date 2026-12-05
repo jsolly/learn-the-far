@@ -137,10 +137,9 @@ is unchanged. Main pushes and manual CI runs keep their existing gate without
 repeating the PR scans. `.cursor/hooks.json` runs gitleaks before an agent
 `git commit` or `git push`.
 
-OSV-Scanner loads [`osv-scanner.toml`](../osv-scanner.toml) from the lockfile
-directory. Each exception there is one advisory id, with a reason and an
-expiry. The scanner stays enabled. The current rows and the overrides that
-carry patched releases are in [security scanning](security-scanning.md).
+OSV-Scanner runs with no ignored advisories. [Security scanning](security-scanning.md)
+says how to accept one after review, and lists the overrides that carry
+patched releases.
 
 cfn-lint covers the tracked CloudFormation template. There is no CDK app, so
 Checkov and cdk-nag are not installed. Trivy, CodeQL, detect-secrets, and
