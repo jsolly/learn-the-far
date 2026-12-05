@@ -9,7 +9,6 @@ export default {
 	ignoreIssues: {
 		"src/lib/components/ui/**": ["files", "exports", "types", "nsExports", "nsTypes"],
 	},
-	ignoreBinaries: ["uvx"],
 	ignoreDependencies: [
 		// CLI only (not imported by application code).
 		"markdownlint-cli2",

@@ -1,6 +1,6 @@
 # Security scanning
 
-OSV-Scanner 2.7.1 reads `package-lock.json` from the explicit manual
+OSV-Scanner, pinned in `.mise.toml`, reads `package-lock.json` from the explicit manual
 `npm run check:pre-push` command and `CI / osv-scanner`. A finding or a failed
 request to `api.osv.dev` fails the check. Git pre-push runs ranged gitleaks only;
 network scanners remain required in CI. The configuration does not ignore
@@ -17,7 +17,7 @@ date, the advisory fails the scan until the row is replaced with a patched
 release or a new review.
 
 `.npmrc` sets `min-release-age=7`. npm will not install a version published
-within the last seven days. Use the pinned Node from `.nvmrc`; older npm
+within the last seven days. Use the pinned Node from `.mise.toml`; older npm
 releases do not enforce that setting.
 
 ## Patched releases

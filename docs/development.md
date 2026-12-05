@@ -7,7 +7,7 @@ required. Templates used during migration are examples, not an enforced upstream
 Prerequisites: Git, Bash >= 5 and Python >= 3.11. Install mise on non-Linux hosts;
 fresh Linux setup provisions a pinned, checksum-verified public mise binary in
 `/usr/local/bin`, using noninteractive sudo only when needed. The repository's `.mise.toml`
-and `.nvmrc` own its tool pins; `mise.lock` records each tool's download URL and checksum so
+owns its tool pins, Node included; `mise.lock` records each tool's download URL and checksum so
 installs need no GitHub API lookup. `.mise.toml` sets `locked = true`, so a tool missing from `mise.lock` fails `mise install` with "is not in the lockfile" instead of falling back to that lookup, which proxied cloud sessions refuse. Locked installs work only on the platforms in `lockfile_platforms` in `.mise.toml`; to add a host platform, add it there and rerun `mise lock`. mise also applies `locked` to your global tools when `mise install` runs here, so any global tool not recorded in your own `~/.config/mise/mise.lock` fails it, installed or not; add `locked_scopes = ["project"]` under `[settings]` in your own `~/.config/mise/config.toml` to keep it to project tools. To bump a pin, edit `.mise.toml`, run `mise lock`, and
 commit both files; a major-only pin such as node moves only with `mise lock --bump`. On a reviewed fresh `origin/main` checkout run:
 
@@ -20,15 +20,64 @@ tools and lockfile dependencies, and installs pinned Chromium when this repo use
 Playwright. Where `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD` is set, as in Claude's cloud
 sessions, setup skips Chromium; the gate then skips the steps that launch it,
 with a warning, and CI runs them. Anywhere else, CI included, a Chromium that
-cannot launch fails the gate. Run the repo's documented quality gate with its pinned tools:
+cannot launch fails the gate. Setup ends by printing one `export PATH=…` line
+that puts the [pinned tools](#pinned-tools) first. Run it in each new shell;
+setup also appends it to `$CLAUDE_ENV_FILE` when that is set. Then run the full gate:
 
 ```bash
-mise exec -- npm run gate
+npm run gate
 ```
 
 Use the repository's README and AGENTS.md for its build, test and deployment
 commands. A missing prerequisite is a failed setup; report it rather than claiming
 that the gate ran. No setup command deploys the application or infrastructure.
+
+## Pinned tools
+
+`.mise.toml` and `mise.lock` pin Node, uv, gitleaks, jq, zizmor and OSV-Scanner. mise runs only during
+repository setup. Every mise command that loads a config, a shim included,
+writes `$MISE_STATE_DIR/tracked-configs`. Review fingerprints read that state,
+so nothing after setup calls mise. `package.json` `engines.node` names the same
+Node major for Vercel; change both together.
+
+Setup runs `mise install --locked`, then asks `mise bin-paths` for each tool's
+install directory. It checks that each directory holds the tool at its locked
+version, and checks gitleaks against its pinned SHA-256 before it runs. It
+writes the directories, one per line, to `<git common dir>/pinned-tools/<digest>`.
+The digest is the SHA-256 of `.mise.toml` followed by `mise.lock`. Every
+worktree of the clone shares the record, and a pin change needs setup again.
+
+The pre-commit gate, the pre-push gitleaks scan, the security scan scripts and
+the Cursor secrets gate call `gate_use_pinned_tools` in `gate/gate-lib.sh`. npm
+scripts run `bash gate/run-pinned.sh <tool>… -- <command>`. Both put the recorded
+directories first on PATH and stop, naming the fix, when:
+
+1. PATH holds a shims directory. Remove it from PATH. A shims directory is a
+   `…/mise/shims` path, with any repeated or trailing slashes, or one reached
+   through a link, `.` or `..`, or mise's own shims directory
+   (`$MISE_DATA_DIR/shims`, else under `$XDG_DATA_HOME` or `~/.local/share`)
+   under any name. An entry that starts with `~` is refused too: only Bash
+   expands it, so it cannot be checked. Write it as an absolute path. Setup
+   checks this before it runs anything from PATH, git included.
+2. No record matches the current pins. Run setup.
+3. The record names a shims directory, or a tool resolves outside the recorded
+   directories. Run setup.
+4. A tool reports a version other than the one `mise.lock` pins. Run setup.
+
+CI installs the same pins with `jdx/mise-action`, `add_shims_to_path: false` and
+`cache: false`, because a restored tool cache is unverified; the action puts each
+tool's install directory on PATH. The step right after each install clears any
+`MISE_GITHUB_TOKEN` the action left, before any later step runs repository
+scripts. That is defence in depth: at the pinned v5.2.7, `persist_github_token`
+defaults to false. mise-action itself evaluates the checked-out `.mise.toml`
+while the job token is set (on a fork PR, the fork's file), so no job that runs
+it gets a write scope or `id-token: write`. The next step runs
+`scripts/check-mise-installs.sh` with the same tools. It fails the job unless
+each tool resolves under mise's installs directory at its `mise.lock` version,
+then records those directories as setup does, so CI's gate and scanner jobs run
+them through `gate_use_pinned_tools` too. Production smoke installs Node the
+same way. `tests/tooling/no-runtime-mise.test.ts` requires that order, both
+settings and the mise-action step's `if:` on the clear and the check.
 
 ## Hook trust
 

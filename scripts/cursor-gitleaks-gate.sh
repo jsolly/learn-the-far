@@ -4,16 +4,21 @@
 # Scanner output stays off stdout and is discarded: it can repeat source around a match.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# Builtins only until gate_use_pinned_tools refuses a shims directory on PATH.
+here="${BASH_SOURCE[0]}"
+[[ "$here" == */* ]] || here="./$here"
+root="$(CDPATH='' cd -- "${here%/*}/.." && pwd -P)"
 cd "$root"
+# shellcheck source=/dev/null
+source "$root/gate/gate-lib.sh"
 
-if ! command -v jq >/dev/null 2>&1; then
-	if command -v mise >/dev/null 2>&1; then
-		jq() { mise exec -- jq "$@"; }
-	else
-		echo "✗ jq is required for the gitleaks agent gate" >&2
-		exit 1
-	fi
+# jq and gitleaks come from setup's pinned-tools record, never from the version manager or its shims.
+# A refusal names its fix on stderr; stdout stays the permission JSON. Without the pinned jq, this
+# fixed reply needs no tool.
+if ! ROOT="$root" gate_use_pinned_tools jq; then
+	msg="The pinned jq is not available, so git commit and git push stay blocked. Run reviewed scripts/setup-agent-environment.sh."
+	printf '{"permission":"deny","user_message":"%s","agent_message":"%s"}\n' "$msg" "$msg"
+	exit 0
 fi
 
 allow() {
@@ -69,8 +74,7 @@ print(" ".join(sorted(ops)))
 
 [[ "$ops" == *commit* || "$ops" == *push* ]] || allow
 
-# shellcheck source=/dev/null
-source "$root/gate/gate-lib.sh"
+ROOT="$root" gate_use_pinned_tools gitleaks || deny "Pinned gitleaks is not available. Run reviewed scripts/setup-agent-environment.sh."
 gl="$(gate_gitleaks_bin)" || deny "Pinned gitleaks is not available. Run reviewed scripts/setup-agent-environment.sh."
 
 log="$(mktemp)"

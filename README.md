@@ -8,14 +8,22 @@ Live site: <https://learnthefar.com>
 
 ## Quick start
 
-Requirements: Node.js 26.x (see `.nvmrc`) and Bash 5+ (macOS: `brew install bash`).
+Requirements: Git, Bash 5+ (macOS: `brew install bash`) and Python 3.11+. On
+macOS, install mise first; on Linux, setup installs a pinned, checksum-verified
+mise. Setup installs the pinned Node, uv, gitleaks, jq, zizmor and OSV-Scanner
+from `.mise.toml` and `mise.lock`.
 
 ```bash
 git clone https://github.com/jsolly/learn-the-far.git
 cd learn-the-far
-npm ci
+bash scripts/setup-agent-environment.sh
+# run the export PATH=… line setup prints
 npm run dev
 ```
+
+Setup prints one `export PATH=…` line that puts the pinned tools first on PATH.
+Run it in each new shell before `npm run dev` or the gate. See
+[development and release](docs/development.md#pinned-tools).
 
 Open the URL Astro prints (typically <http://localhost:4321>).
 
