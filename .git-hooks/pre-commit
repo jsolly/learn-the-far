@@ -4,17 +4,23 @@
 set -euo pipefail
 
 # shellcheck source=/dev/null
-_repo_owned_gate_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+_repo_owned_gate_root="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$_repo_owned_gate_root/gate/gate-lib.sh"
 gate_enter_committing_tree "${BASH_SOURCE[0]}"
 if [[ "${GATE_HOOK:-}" == pre-push ]]; then
 	trap 'echo "✗ pre-push secrets scan failed — push aborted" >&2' ERR
+	# The pinned gitleaks comes from setup's pinned-tools record, never from the version manager or
+	# its shims.
+	gate_use_pinned_tools gitleaks
 	gate_pre_push_security "$@"
 	exit 0
 fi
+# Put the repo-pinned tools (.mise.toml, mise.lock) first on PATH from setup's pinned-tools record,
+# before the staged gitleaks scan needs gitleaks. No version-manager call and no shim: a shims
+# directory on PATH, a missing record or a tool at another version stops the gate with its fix.
+gate_use_pinned_tools node uv gitleaks zizmor
 gate_begin_commit "learn-the-far"
 run_step "bash floor" gate_check_bash_floor   # every Bash entrypoint refuses Bash < 5
-gate_require_node
 gate_npm_ci
 
 # Claude Duet cloud sessions ship no test browser: they set PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD

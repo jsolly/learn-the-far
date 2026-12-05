@@ -17,7 +17,7 @@ The existing Dependabot `ow-ci` deferral remains in effect.
 ## Development
 
 ```bash
-npm ci
+bash scripts/setup-agent-environment.sh # pinned tools, hooks, npm ci; run the export PATH line it prints
 npm run dev
 ```
 
@@ -113,7 +113,9 @@ The release process must wait for the exact release's Production smoke run to su
 record its URL. Missing, failed, cancelled, skipped or timed-out runs are not
 success. If the automatic trigger is missing, dispatch the workflow on `main`
 with the full expected release SHA and a unique request ID, then follow that
-specific run. Preserve `production-smoke-artifacts/` diagnostics when a check fails.
+specific run. The workflow runs the release's own `scripts/check-mise-installs.sh`, so
+a dispatch works only for releases from 2026-12-05 onward that contain it.
+Preserve `production-smoke-artifacts/` diagnostics when a check fails.
 
 ## Verified-tree CI
 
