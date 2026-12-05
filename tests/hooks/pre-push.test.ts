@@ -3,7 +3,7 @@ import { type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_p
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { afterEach, beforeEach, test as it } from "vitest";
 
 // Each process owns only a small fixture tree. Bound hangs independently of
@@ -55,6 +55,26 @@ function setupRepository() {
 		/^GATE_GITLEAKS_VERSION="?([^"\n]+)"?$/mu,
 	)?.[1];
 	assert.ok(pin);
+	// The pins and the setup record that put the fixture's bin first on PATH
+	// (gate_use_pinned_tools).
+	const miseToml = `[tools]\ngitleaks = "${pin}"\n`;
+	const miseLock = `[[tools.gitleaks]]\nversion = "${pin}"\nbackend = "aqua:gitleaks/gitleaks"\n`;
+	writeFileSync(join(root, ".mise.toml"), miseToml);
+	writeFileSync(join(root, "mise.lock"), miseLock);
+	// The fixture library pins the bytes of whichever scanner the test put in bin.
+	const pinScanner = () => {
+		const digest = createHash("sha256")
+			.update(readFileSync(join(bin, "gitleaks")))
+			.digest("hex");
+		const lib = join(root, "gate/gate-lib.sh");
+		writeFileSync(
+			lib,
+			readFileSync(lib, "utf8").replace(
+				/^(GATE_GITLEAKS_BIN_SHA256_[A-Z0-9_]+)=[0-9a-f]{64}$/gmu,
+				`$1=${digest}`,
+			),
+		);
+	};
 	writeFileSync(
 		join(bin, "gitleaks"),
 		`#!/bin/sh
@@ -94,6 +114,16 @@ exit "\${SECRET_EXIT:-0}"
 		return result.stdout.trim();
 	};
 	git("init", "-q");
+	pinScanner();
+	const record = join(
+		root,
+		".git/pinned-tools",
+		createHash("sha256")
+			.update(miseToml + miseLock)
+			.digest("hex"),
+	);
+	mkdirSync(dirname(record), { recursive: true });
+	writeFileSync(record, `${bin}\n`);
 	git("add", ".");
 	git("commit", "-qm", "base");
 	const base = git("rev-parse", "HEAD");
@@ -112,7 +142,7 @@ exit "\${SECRET_EXIT:-0}"
 		});
 	const ref = (local: string, remote: string): string =>
 		`refs/heads/fix ${local} refs/heads/fix ${remote}\n`;
-	return { root, bin, runs, shellRuns, git, base, tip, zero, push, ref };
+	return { root, bin, runs, shellRuns, git, base, tip, zero, push, ref, record, pinScanner };
 }
 
 it("pre-push selects changed ranges, propagates scanner failures and skips unchanged refs", () => {
@@ -178,12 +208,13 @@ it("pre-push rejects invalid, missing and ambiguous refs before scanning", () =>
 });
 
 it("pre-push finds removed secrets in root history with the actual pinned scanner", () => {
-	const { root, bin, git, tip, zero, push, ref } = setupRepository();
+	const { root, bin, git, tip, zero, push, ref, pinScanner } = setupRepository();
 	// Exercise root history with log.showRoot=false using the actual pinned scanner.
 	const scanner = runCommand("bash", ["-c", "command -v gitleaks"], { encoding: "utf8" });
 	assert.equal(scanner.status, 0, scanner.stderr);
 	assert.ok(isAbsolute(scanner.stdout.trim()));
 	copyFileSync(scanner.stdout.trim(), join(bin, "gitleaks"));
+	pinScanner();
 	const token = [
 		"ghp",
 		createHash("sha256").update("root history fixture").digest("hex").slice(0, 36),
@@ -206,4 +237,22 @@ it("pre-push finds removed secrets in root history with the actual pinned scanne
 	assert.notEqual(blockedRoot.status, 0, blockedRoot.stderr);
 	assert.match(blockedRoot.stdout + blockedRoot.stderr, /leaks found/u);
 	assert.ok(!(blockedRoot.stdout + blockedRoot.stderr).includes(token));
+});
+
+it("pre-push takes gitleaks only from the pinned-tools record, refusing before any scan", () => {
+	const { root, bin, runs, base, tip, push, ref, record } = setupRepository();
+	// A shims directory on PATH is refused even though the recorded scanner is there.
+	const shims = join(root, "..", "data/mise/shims");
+	mkdirSync(shims, { recursive: true });
+	const shimmed = push(ref(tip, base), { PATH: `${shims}:${bin}:/usr/bin:/bin` });
+	assert.notEqual(shimmed.status, 0);
+	assert.match(shimmed.stderr, /PATH holds the shims directory/u);
+	assert.throws(() => readFileSync(runs));
+	// Without the setup record for the current pins, the scanner on PATH never runs.
+	rmSync(record);
+	const unrecorded = push(ref(tip, base));
+	assert.notEqual(unrecorded.status, 0);
+	assert.match(unrecorded.stderr, /no record for the current \.mise\.toml and mise\.lock/u);
+	assert.match(unrecorded.stderr, /Fix: bash scripts\/setup-agent-environment\.sh/u);
+	assert.throws(() => readFileSync(runs));
 });

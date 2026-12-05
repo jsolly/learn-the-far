@@ -4,8 +4,17 @@
 # CI keeps its own main-branch anchor; this script does not replace that step.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# Builtins only until gate_use_pinned_tools refuses a shims directory on PATH.
+here="${BASH_SOURCE[0]}"
+[[ "$here" == */* ]] || here="./$here"
+root="$(CDPATH='' cd -- "${here%/*}/.." && pwd -P)"
 cd "$root"
+# shellcheck source=/dev/null
+source "$root/gate/gate-lib.sh"
+# The pinned gitleaks comes from setup's pinned-tools record (CI: check-mise-installs.sh), never
+# from the version manager or its shims, and its bytes must be the pinned release before it runs.
+ROOT="$root" gate_use_pinned_tools gitleaks
+gl="$(gate_gitleaks_bin)"
 base="${SCAN_BASE_SHA:-}"
 if [[ -n "$base" ]]; then
 	[[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "✗ SCAN_BASE_SHA must be 40 lowercase hex characters" >&2; exit 1; }
@@ -22,7 +31,6 @@ if [[ -n "$merges" ]]; then
 	exit 1
 fi
 
-gl="$(bash "$root/scripts/security-tools.sh" gitleaks)"
 echo "Scanning $range" >&2
 "$gl" git --no-banner --no-color --redact --verbose \
 	--log-opts="--text --diff-merges=remerge --no-color --no-textconv $range"

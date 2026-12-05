@@ -1,7 +1,17 @@
 # mise.lock pins each tool's download URL and checksum per platform, so installs need no GitHub API
 # release lookup (proxied cloud sessions refuse that API). To bump a pin, edit it here, run
 # `mise lock`, and commit both files.
-# A major-only pin such as node stays at its locked patch until `mise lock --bump`.
+# A major-only pin such as node stays at its locked patch until `mise lock --bump`. After `mise lock`
+# and before committing, delete osv-scanner's `provenance.slsa` subtables from mise.lock: mise
+# 2026.9.16 and later refuse to install it while its Aqua registry entry names no signer, and
+# scripts/test-repo-hooks.py fails the gate if they remain. Recheck the registry on each osv-scanner
+# bump. Checksums and URLs still pin the download.
+# Semgrep and cfn-lint are not pinned here: scripts/security-pre-push.sh and
+# scripts/security-pre-commit.sh own their versions and run them through the pinned uv's uvx.
+# Locally, mise runs only in scripts/setup-agent-environment.sh (`mise install --locked`), and CI only
+# through jdx/mise-action; everything else runs these tools from the recorded install directories
+# (gate_use_pinned_tools in gate/gate-lib.sh). The node major here and package.json engines.node
+# (Vercel's build and runtime Node) change together.
 # `locked` makes a pin missing from mise.lock fail the install with "is not in the lockfile"
 # instead of falling back to the GitHub API release lookup. `lockfile_platforms` lists the platforms
 # mise.lock records, so `mise lock` writes exactly those and a locked install works only on them.
@@ -15,3 +25,5 @@ node = "26"
 gitleaks = "8.24.2"
 uv = "0.12.22"
 jq = "1.8.2"
+zizmor = "1.32.0"
+osv-scanner = "2.7.1"

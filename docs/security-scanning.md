@@ -1,6 +1,6 @@
 # Security scanning
 
-OSV-Scanner 2.7.1 reads `package-lock.json` from the explicit manual
+OSV-Scanner, pinned in `.mise.toml`, reads `package-lock.json` from the explicit manual
 `npm run check:pre-push` command and `CI / osv-scanner`. A finding or a failed
 request to `api.osv.dev` fails the check. Git pre-push runs ranged gitleaks only;
 network scanners remain required in CI. The configuration does not ignore
@@ -9,15 +9,13 @@ gitleaks, Semgrep, OSV-Scanner, zizmor and cfn-lint, and it fails unless every
 scanner succeeded. Required `ci` waits for that aggregate and rejects failed,
 cancelled or skipped security scans before checkout or dependency installation.
 
-`osv-scanner.toml` sits beside the lockfile. `IgnoredVulns` lists one advisory
-id at a time. `reason` says why that id is accepted, and `effectiveUntil` is
-the first day the ignore stops applying. An ignored id also covers its
-aliases, so the CVE alias of the same advisory is not listed again. After the
-date, the advisory fails the scan until the row is replaced with a patched
-release or a new review.
+No advisory is ignored, so the repository has no `osv-scanner.toml`. To
+accept one after review, add that file beside the lockfile with one
+`IgnoredVulns` row per advisory id: a `reason`, and an `effectiveUntil` that is
+the first day the advisory fails the scan again. Record the acceptance here.
 
 `.npmrc` sets `min-release-age=7`. npm will not install a version published
-within the last seven days. Use the pinned Node from `.nvmrc`; older npm
+within the last seven days. Use the pinned Node from `.mise.toml`; older npm
 releases do not enforce that setting.
 
 ## Patched releases
@@ -44,17 +42,3 @@ selects the patched release for that parent only:
 The `@hono/node-server` override is global because that package is the
 dependency, and the SDK range already includes 2.1.6. The other overrides are
 scoped to the parent that requested the old version.
-
-## Reviewed dispositions
-
-These rows are acceptances, not fixes. Build-time use reduces exposure for
-public visitors and does not by itself show that every input is safe. Replace
-a row with the upstream patch when one is published.
-
-| Package | Advisory | Disposition |
-| --- | --- | --- |
-| deepmerge 4.3.1 | GHSA-gcqx-w48m-w2h4 (CVE-2026-93753) | Accept prototype poisoning of the object returned by `mergeObject` through 9 December 2026. `@sveltejs/vite-plugin-svelte` 7.3.1 calls it to merge its default options with this repository's Svelte and Vite configuration. npm still publishes 4.3.1 as the latest release, and the advisory's affected range ends at that version with no fixed event. The plugin requires `^4.3.1`. |
-
-`effectiveUntil` is 2026-12-10. From that day the advisory fails OSV-Scanner
-again. Evidence: [deepmerge advisory](https://osv.dev/GHSA-gcqx-w48m-w2h4)
-and [upstream report](https://github.com/TehShrike/deepmerge/issues/273).
