@@ -694,10 +694,12 @@ class PinnedToolsSetup(unittest.TestCase):
         (root / 'mise.lock').write_text(lock)
         hooks_log = tmp / 'repo-python.log'
         (root / 'scripts' / 'repo-python.sh').write_text(f'#!/usr/bin/env bash\necho "$*" >> "{hooks_log}"\n')
-        # Each pinned tool's install directory, as mise bin-paths reports it.
+        # mise's data directory, whose name holds a space, so every refusal that names an install path is
+        # checked escaped. Each pinned tool's install directory, as mise bin-paths reports it, lies under it.
+        data = tmp / 'mise data'
         dirs = {}
         for tool, (version, commands) in tools.items():
-            dirs[tool] = tmp / 'installs' / tool / version / 'bin'
+            dirs[tool] = data / 'installs' / tool / version / 'bin'
             dirs[tool].mkdir(parents=True)
             for name, output in commands.items():
                 (dirs[tool] / name).write_text(f'#!/usr/bin/env bash\necho "{output}"\n')
@@ -716,13 +718,13 @@ class PinnedToolsSetup(unittest.TestCase):
                if not k.startswith(('GIT_', 'MISE_', 'PLAYWRIGHT_', 'PYTHON', 'XDG_'))}
         env_file = tmp / 'session-env.sh'
         # MISE_DATA_DIR is the fixture's data directory, so each install directory is under its installs/.
-        env.update(HOME=str(tmp), MISE_DATA_DIR=str(tmp), PATH=_fixture_path(bin_dir), GIT_CONFIG_GLOBAL='/dev/null',
+        env.update(HOME=str(tmp), MISE_DATA_DIR=str(data), PATH=_fixture_path(bin_dir), GIT_CONFIG_GLOBAL='/dev/null',
                    GIT_CONFIG_NOSYSTEM='1', CLAUDE_ENV_FILE=str(env_file), PYTHONDONTWRITEBYTECODE='1',
                    FIXTURE_MISE_LOG=str(tmp / 'mise.jsonl'),
                    FIXTURE_BIN_PATHS=json.dumps({tool: str(path) for tool, path in dirs.items()}))
         subprocess.run(['git', 'init', '-q', str(root)], env=env, check=True)
         digest = hashlib.sha256(toml.encode() + lock.encode()).hexdigest()
-        return dict(tmp=tmp, root=root, env=env, env_file=env_file, installed=dirs.get('uv'), dirs=dirs,
+        return dict(tmp=tmp, root=root, env=env, env_file=env_file, data=data, installed=dirs.get('uv'), dirs=dirs,
                     toml=toml, lock=lock, record=root / '.git' / 'pinned-tools' / digest,
                     hooks_log=hooks_log, mise_log=tmp / 'mise.jsonl',
                     command=[_bash(), str(root / 'scripts' / 'setup-agent-environment.sh')])
@@ -756,7 +758,9 @@ class PinnedToolsSetup(unittest.TestCase):
         })
         result = subprocess.run(f['command'], env=f['env'], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"{f['dirs']['uv']}/node reports node 20.0.0, but mise.lock pins node 24.22.2", result.stderr)
+        # The install path holds a space, which the refusal prints escaped.
+        escaped = str(f['dirs']['uv'] / 'node').replace(' ', '\\ ')
+        self.assertIn(f"{escaped} reports node 20.0.0, but mise.lock pins node 24.22.2", result.stderr)
         # Setup is already running: each refusal names what to change before it runs again.
         fix = ('(in the record setup just wrote). Fix: remove the tool copy named on the refusal line from the '
                'install directory that holds it, then rerun bash scripts/setup-agent-environment.sh')
@@ -779,7 +783,13 @@ class PinnedToolsSetup(unittest.TestCase):
         self.assertNotIn('export PATH=', result.stdout)
 
     def test_each_setup_refusal_names_a_fix_other_than_rerunning_setup(self):
+        """The checkout and install paths hold a space, so each path a refusal names is checked escaped
+        (delete %q and the outside-installs '%q is outside' included)."""
         platforms = ('linux-x64', 'linux-arm64', 'macos-arm64')
+
+        def q(path):
+            """`path` as printf %q prints it: these fixture paths hold no character but a space to escape."""
+            return str(path).replace(' ', '\\ ')
 
         def unsupported_host(f):
             # uname reports a platform mise.lock has no builds for.
@@ -800,21 +810,20 @@ class PinnedToolsSetup(unittest.TestCase):
 
         def missing_bin_directory(f):
             # mise bin-paths names a directory the install lacks: a broken install, which a reinstall repairs.
-            missing = f['tmp'] / 'installs' / 'uv' / '0.12.22' / 'gone'
+            missing = f['data'] / 'installs' / 'uv' / '0.12.22' / 'gone'
             f['env']['FIXTURE_BIN_PATHS'] = json.dumps({'uv': str(missing)})
-            return (f"✗ pinned tools: install directory {missing} is not an existing absolute directory. "
+            return (f"✗ pinned tools: install directory {q(missing)} is not an existing absolute directory. "
                     '(uv@0.12.22, as mise bin-paths printed it). Fix: delete '
-                    f"{f['tmp'] / 'installs' / 'uv' / '0.12.22'}, then rerun bash scripts/setup-agent-environment.sh, "
+                    f"{q(f['data'] / 'installs' / 'uv' / '0.12.22')}, then rerun bash scripts/setup-agent-environment.sh, "
                     'which reinstalls uv@0.12.22')
 
         def no_executable_in_spaced_directory(f):
             # The listed directory's name holds a space, which the refusal prints escaped.
-            spaced = f['tmp'] / 'installs' / 'uv' / '0.12.22' / 'b in'
+            spaced = f['data'] / 'installs' / 'uv' / '0.12.22' / 'b in'
             spaced.mkdir()
             f['env']['FIXTURE_BIN_PATHS'] = json.dumps({'uv': str(spaced)})
-            escaped = str(spaced).replace(' ', '\\ ')
-            return (f"✗ no executable uv in the uv@0.12.22 install directories: {escaped}. Fix: delete "
-                    f"{f['tmp'] / 'installs' / 'uv' / '0.12.22'}, then rerun bash scripts/setup-agent-environment.sh, "
+            return (f"✗ no executable uv in the uv@0.12.22 install directories: {q(spaced)}. Fix: delete "
+                    f"{q(f['data'] / 'installs' / 'uv' / '0.12.22')}, then rerun bash scripts/setup-agent-environment.sh, "
                     'which reinstalls uv@0.12.22')
 
         def unfit_directory(f):
@@ -831,23 +840,23 @@ class PinnedToolsSetup(unittest.TestCase):
 
         def no_executable(f):
             (f['installed'] / 'uv').unlink()
-            return (f"✗ no executable uv in the uv@0.12.22 install directories: {f['installed']}. "
-                    + reinstall.format(f['tmp'] / 'installs' / 'uv' / '0.12.22'))
+            return (f"✗ no executable uv in the uv@0.12.22 install directories: {q(f['installed'])}. "
+                    + reinstall.format(q(f['data'] / 'installs' / 'uv' / '0.12.22')))
 
         def wrong_version(f):
             (f['installed'] / 'uv').write_text('#!/usr/bin/env bash\necho "uv 0.12.21 (fixture 2026-01-01)"\n')
-            return (f"✗ pinned tools: {f['installed']}/uv reports uv 0.12.21, but mise.lock pins uv 0.12.22. "
-                    '(the uv@0.12.22 install). ' + reinstall.format(f['tmp'] / 'installs' / 'uv' / '0.12.22'))
+            return (f"✗ pinned tools: {q(f['installed'] / 'uv')} reports uv 0.12.21, but mise.lock pins uv 0.12.22. "
+                    '(the uv@0.12.22 install). ' + reinstall.format(q(f['data'] / 'installs' / 'uv' / '0.12.22')))
 
         def linked_root(f):
             # mise link made the version root a link to an install elsewhere: remove the link, never delete
             # through it.
-            root_dir = f['tmp'] / 'installs' / 'uv' / '0.12.22'
+            root_dir = f['data'] / 'installs' / 'uv' / '0.12.22'
             target = f['tmp'] / 'linked-uv'
             root_dir.rename(target)
             root_dir.symlink_to(target)
             (f['installed'] / 'uv').write_text('#!/usr/bin/env bash\necho "uv 0.12.21 (fixture 2026-01-01)"\n')
-            return (f"(the uv@0.12.22 install). Fix: remove the link {root_dir} (not its target), then rerun "
+            return (f"(the uv@0.12.22 install). Fix: remove the link {q(root_dir)} (not its target), then rerun "
                     'bash scripts/setup-agent-environment.sh, which reinstalls uv@0.12.22')
 
         def outside_installs(f):
@@ -855,11 +864,30 @@ class PinnedToolsSetup(unittest.TestCase):
             (f['installed'] / 'uv').write_text('#!/usr/bin/env bash\necho "uv 0.12.21 (fixture 2026-01-01)"\n')
             other = f['tmp'] / 'other data'
             f['env']['MISE_DATA_DIR'] = str(other)
-            escaped = str(other).replace(' ', '\\ ')
-            return (f"(the uv@0.12.22 install). Fix: {f['installed']}/uv is outside {escaped}/installs/uv/0.12.22, the "
+            return (f"(the uv@0.12.22 install). Fix: {q(f['installed'] / 'uv')} is outside "
+                    f"{q(other / 'installs' / 'uv' / '0.12.22')}, the "
                     'uv@0.12.22 install directory under the data directory setup reads (MISE_DATA_DIR, else '
                     'XDG_DATA_HOME/mise, else ~/.local/share/mise); set MISE_DATA_DIR to the data directory mise '
                     'installs into, then rerun bash scripts/setup-agent-environment.sh')
+
+        def relative_mise_data_dir(f, existing):
+            # mise prints bin paths under a relative MISE_DATA_DIR relative too. A reinstall would recreate
+            # the directory just as relative, so the Fix is the data directory, never a delete that loops.
+            f['env']['MISE_DATA_DIR'] = 'data'
+            relative = 'data/installs/uv/0.12.22/bin'
+            if existing:
+                (f['root'] / relative).mkdir(parents=True)
+                shutil.copy2(f['installed'] / 'uv', f['root'] / relative / 'uv')
+            f['env']['FIXTURE_BIN_PATHS'] = json.dumps({'uv': relative})
+            return (f"✗ pinned tools: install directory {relative} is not an existing absolute directory. "
+                    '(uv@0.12.22, as mise bin-paths printed it). Fix: point MISE_DATA_DIR at a plain absolute '
+                    'directory that is not a shims directory, then rerun bash scripts/setup-agent-environment.sh')
+
+        def relative_mise_data_dir_missing(f):
+            return relative_mise_data_dir(f, existing=False)
+
+        def relative_mise_data_dir_existing(f):
+            return relative_mise_data_dir(f, existing=True)
 
         def unwritable_record(f):
             records = f['record'].parent
@@ -873,14 +901,15 @@ class PinnedToolsSetup(unittest.TestCase):
             return ('release binary. (the gitleaks@8.24.2 install). Fix: first make the gitleaks pin in .mise.toml '
                     'and mise.lock agree with GATE_GITLEAKS_VERSION and its GATE_GITLEAKS_BIN_SHA256_* hashes in '
                     'gate/gate-lib.sh; if they already agree, delete '
-                    f"{f['tmp'] / 'installs' / 'gitleaks' / '8.24.2'}, then rerun bash "
+                    f"{q(f['data'] / 'installs' / 'gitleaks' / '8.24.2')}, then rerun bash "
                     'scripts/setup-agent-environment.sh, which reinstalls gitleaks@8.24.2')
 
         gitleaks = {'gitleaks': ('8.24.2', {'gitleaks': '8.24.2'})}
         for refuse, extra in ((unsupported_host, {}), (no_tools, {'repo': 'a repo'}), (unfit_directory, {}),
                               (missing_bin_directory, {}), (no_executable, {}),
                               (no_executable_in_spaced_directory, {}), (wrong_version, {}), (linked_root, {}),
-                              (outside_installs, {}), (unwritable_record, {}),
+                              (outside_installs, {}), (relative_mise_data_dir_missing, {}),
+                              (relative_mise_data_dir_existing, {}), (unwritable_record, {}),
                               (gitleaks_mismatch, {'tools': gitleaks})):
             with self.subTest(refusal=refuse.__name__):
                 f = self.fixture(platforms, **extra)
@@ -890,7 +919,7 @@ class PinnedToolsSetup(unittest.TestCase):
                 # Each Fix: in full, to the end of its line.
                 self.assertIn(f'{fix}\n', result.stderr)
                 self.assertNotIn('Fix: bash scripts/setup-agent-environment.sh', result.stderr)
-                if refuse is linked_root:
+                if refuse in (linked_root, relative_mise_data_dir_missing, relative_mise_data_dir_existing):
                     self.assertNotIn('Fix: delete', result.stderr)
                 self.assertFalse(f['env_file'].exists())
                 self.assertNotIn('export PATH=', result.stdout)
