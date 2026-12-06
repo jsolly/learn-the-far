@@ -17,18 +17,25 @@ cd "$ROOT"
 (($# > 0)) || { echo "usage: check-mise-installs.sh <tool>…" >&2; exit 2; }
 # shellcheck source=/dev/null
 source "$ROOT/gate/gate-lib.sh"
-gate_refuse_mise_shims || exit 1
+# Every refusal below names a fix for this job: CI never runs repository setup.
+gate_refuse_mise_shims "Fix: give each mise-action step add_shims_to_path: false, and drop any earlier step that puts a shims directory on PATH, then rerun this job" || exit 1
 
 # The version manager's own default data directory: MISE_DATA_DIR, else under XDG_DATA_HOME, else ~/.local/share.
 installs="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/installs"
-# Every refusal below ends with this: the job's mise-action step and this check must agree.
-ci_fix="(installed by this job's mise-action step). Fix: give the job's mise-action step exactly this check's tools as install_args, with add_shims_to_path: false and cache: false, so its PATH holds each tool's own install directory"
+# A tool's version refusal ends with this; the workflow contract test already requires each
+# mise-action step's install_args, add_shims_to_path: false and cache: false.
+ci_fix="(installed by this job's mise-action step). Fix: if .mise.toml or mise.lock moved this tool's pin, rerun this job; otherwise the installed release is not the locked one: find which earlier step replaced it"
+# A refused directory's name comes from the job's data directory.
+dir_fix="(installed by this job's mise-action step). Fix: give the job a MISE_DATA_DIR that is a plain absolute directory with no control, colon or other PATH-breaking character, then rerun this job"
+# gitleaks is also checked against gate-lib's release hashes, so its refusal names them.
+gitleaks_fix="(installed by this job's mise-action step). Fix: keep gitleaks' pin in .mise.toml and mise.lock in step with GATE_GITLEAKS_VERSION and its GATE_GITLEAKS_BIN_SHA256_* hashes in gate/gate-lib.sh; if they already agree, treat this binary as untrusted and find which earlier step replaced it"
+lock_fix="Fix: edit the pin in .mise.toml and run 'mise lock' in a local clone, commit both files, then rerun this job"
 IFS=: read -r -d '' -a entries < <(printf '%s\0' "$PATH") || true
 failed=0
 dirs=()
 declare -A seen=()
 for tool in "$@"; do
-  want="$(gate__locked_version "$ROOT" "$tool")" || { failed=1; continue; }
+  want="$(gate__locked_version "$ROOT" "$tool" "$lock_fix")" || { failed=1; continue; }
   own="$installs/$tool/$want"
   # The first PATH entry inside this tool's own install directory that holds it. `type -P` could
   # answer from another tool's directory first.
@@ -40,28 +47,33 @@ for tool in "$@"; do
     fi
   done
   [[ -n "$dir" ]] || {
-    echo "✗ $tool: no PATH entry inside the $tool $want install directory $own holds it after mise-action installed it. Fix: add $tool to the install_args of the job's mise-action step before this check, with add_shims_to_path: false" >&2
+    printf "✗ %s: no PATH entry inside the %s %s install directory %q holds it after mise-action installed it. Fix: add %s to the install_args of the job's mise-action step before this check, with add_shims_to_path: false\n" "$tool" "$tool" "$want" "$own" "$tool" >&2
     failed=1
     continue
   }
-  gate__require_locked_version "$ROOT" "$tool" "$dir/$tool" "$ci_fix" || { failed=1; continue; }
-  gate__check_pinned_dir "$dir" "$ci_fix" || { failed=1; continue; }
+  # The directory is checked before anything in it runs: Bash names a command it cannot execute raw.
+  gate__check_pinned_dir "$dir" "$dir_fix" || { failed=1; continue; }
+  if [[ "$tool" == gitleaks ]]; then hint="$gitleaks_fix"; else hint="$ci_fix"; fi
+  gate__require_locked_version "$ROOT" "$tool" "$dir/$tool" "$hint" || { failed=1; continue; }
   [[ -n "${seen[$dir]:-}" ]] || { seen[$dir]=1; dirs+=("$dir"); }
   echo "✓ $tool $want: $dir/$tool"
 done
 ((failed == 0)) || exit 1
 
-gate_record_pinned_tools "$ROOT" "$@" -- "${dirs[@]}" || exit 1
+# Each tool passed above in its own directory, so the gate can refuse the record only for a tool another
+# tool's directory, recorded first, also holds.
+record_fix="(installed by this job's mise-action step). Fix: keep each tool only in its own install directory: no step before this check may add a tool to another tool's install directory on mise-action's PATH"
+gate_record_pinned_tools "$ROOT" "$record_fix" "$@" -- "${dirs[@]}" || exit 1
 record="$(gate_pinned_tools_record "$ROOT")"
 # With the record first on PATH, each tool must now resolve in its own install directory: the gate's
 # check above accepts any recorded directory at the locked version.
-ROOT="$ROOT" gate_use_pinned_tools
+ROOT="$ROOT" gate_use_pinned_tools --hint "$record_fix"
 for tool in "$@"; do
-  own="$installs/$tool/$(gate__locked_version "$ROOT" "$tool")"
+  own="$installs/$tool/$(gate__locked_version "$ROOT" "$tool" "$lock_fix")"
   bin="$(type -P "$tool")" || bin=""
   if [[ "$bin" != "$own"/* ]]; then
     rm -f -- "$record"
-    echo "✗ $tool resolves to ${bin:-nothing} with the record first on PATH, not to the $tool install in $own; removed the record. Fix: keep $tool only in its own install directory: no earlier step may add a $tool to another tool's install directory on mise-action's PATH" >&2
+    printf "✗ %s resolves to %q with the record first on PATH, not to the %s install in %q; removed the record. Fix: keep %s only in its own install directory: no earlier step may add a %s to another tool's install directory on mise-action's PATH\n" "$tool" "${bin:-nothing}" "$tool" "$own" "$tool" "$tool" >&2
     exit 1
   fi
 done

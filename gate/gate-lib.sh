@@ -108,12 +108,13 @@ gate__verify_gitleaks_bin() { # <binary> [<hint>]: <hint> ends the mismatch refu
     *) echo "✗ gitleaks binary verification is unsupported on $platform. Fix: run the gate on linux-x64, linux-arm64 or macos-arm64, the platforms GATE_GITLEAKS_BIN_SHA256_* and mise.lock cover" >&2; return 1 ;;
   esac
   if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "✗ gitleaks binary checksum is missing or invalid for $platform. Fix: set its GATE_GITLEAKS_BIN_SHA256_* in gate/gate-lib.sh to the SHA-256 of the official $GATE_GITLEAKS_VERSION release binary" >&2
+    echo "✗ gitleaks binary checksum is missing or invalid for $platform. Fix: set its GATE_GITLEAKS_BIN_SHA256_* in gate/gate-lib.sh to the SHA-256 of the gitleaks binary extracted from the checksum-verified official v$GATE_GITLEAKS_VERSION release archive, never of a binary already on this machine" >&2
     return 1
   fi
   actual="$(gate__sha256_stdin <"$1")" || return 1
   if [[ "$actual" != "$expected" ]]; then
-    echo "✗ gitleaks checksum mismatch for $1 ($platform): it is not the official $GATE_GITLEAKS_VERSION release binary. ${2:-Fix: $(gate__cli_hint gitleaks), then put the export PATH line it prints first on PATH}" >&2
+    printf '✗ gitleaks checksum mismatch for %q (%s): it is not the official %s release binary. %s\n' "$1" "$platform" "$GATE_GITLEAKS_VERSION" \
+      "${2:-Fix: $(gate__cli_hint gitleaks), then put the export PATH line it prints first on PATH}" >&2
     return 1
   fi
 }
@@ -424,68 +425,87 @@ gate__sha256_stdin() { # → hex digest of stdin
 gate_pinned_tools_record() { # [<root>]
   local root="${1:-${ROOT:-$PWD}}" common digest file
   for file in .mise.toml mise.lock; do
-    [[ -f "$root/$file" ]] || { echo "✗ pinned tools: $root/$file is missing. Fix: git -C $root checkout -- $file" >&2; return 1; }
+    [[ -f "$root/$file" ]] || { printf '✗ pinned tools: %q is missing. Fix: git -C %q checkout -- %s\n' "$root/$file" "$root" "$file" >&2; return 1; }
   done
   common="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
     git -C "$root" rev-parse --path-format=absolute --git-common-dir)" || {
-    echo "✗ pinned tools: $root is not a Git checkout, so it has no pinned-tools record. Fix: run this from a clone of the repository" >&2
+    printf '✗ pinned tools: %q is not a Git checkout, so it has no pinned-tools record. Fix: run this from a clone of the repository\n' "$root" >&2
     return 1
   }
   digest="$(cat "$root/.mise.toml" "$root/mise.lock" | gate__sha256_stdin)" || return 1
   printf '%s/pinned-tools/%s' "$common" "$digest"
 }
 
+# The fix a recorded directory's refusal names while setup or CI records it. Every caller has already
+# checked each directory with gate__check_pinned_dir and its own directory fix, so these checks are a
+# backstop: one that refuses means that caller skipped its own check.
+GATE__RECORDED_DIR_FIX="Fix: check each install directory with gate__check_pinned_dir and the caller's own fix before gate_record_pinned_tools records it"
+
 # Write the pinned-tools record for <root>: one checked install directory per line, at the digest
 # path, mode 0600, replaced atomically. Only gate_record_pinned_tools calls this, for setup and for CI's
-# check-mise-installs.sh, so the record has one format and one writer.
+# check-mise-installs.sh, so the record has one format and one writer. Its directory check is the
+# backstop above.
 gate_write_pinned_tools_record() { # <root> <dir>…
-  local root="$1" record tmp dir
+  local root record tmp="" dir
+  # Checked before any shift: a call missing its arguments must never record the root itself.
+  if (($# < 2)) || [[ -z "$1" ]]; then
+    echo "✗ pinned tools: nothing to record. Fix: call it as gate_write_pinned_tools_record <root> <dir>…, with at least one install directory" >&2
+    return 1
+  fi
+  root="$1"
   shift
-  (($# > 0)) || { echo "✗ pinned tools: nothing to record. Fix: bash scripts/setup-agent-environment.sh" >&2; return 1; }
   for dir in "$@"; do
-    gate__check_pinned_dir "$dir" || return 1
+    gate__check_pinned_dir "$dir" "$GATE__RECORDED_DIR_FIX" || return 1
   done
   record="$(gate_pinned_tools_record "$root")" || return 1
-  mkdir -p "${record%/*}" || return 1
-  tmp="$(mktemp "$record.XXXXXX")" || return 1
-  if ! printf '%s\n' "$@" >"$tmp" || ! mv -f "$tmp" "$record"; then
-    rm -f "$tmp"
-    echo "✗ pinned tools: cannot write $record. Fix: make ${record%/*} writable, then bash scripts/setup-agent-environment.sh" >&2
+  if ! mkdir -p "${record%/*}" || ! tmp="$(mktemp "$record.XXXXXX")" ||
+    ! printf '%s\n' "$@" >"$tmp" || ! mv -f "$tmp" "$record"; then
+    [[ -z "$tmp" ]] || rm -f -- "$tmp"
+    printf '✗ pinned tools: cannot write %q. Fix: make %q a writable directory, then rerun the command that printed this\n' "$record" "${record%/*}" >&2
     return 1
   fi
 }
 
 # Write the record for <root> (gate_write_pinned_tools_record), then check it as the gate will: with
 # the recorded directories first on PATH in their order, each <tool> must resolve inside them at its
-# mise.lock version. A record the gate would refuse is removed, so setup and CI refuse it too.
-gate_record_pinned_tools() { # <root> <tool>… -- <dir>…
-  local root="$1" record
+# mise.lock version. A record the gate would refuse is removed, so setup and CI refuse it too. <hint>
+# ends each of those tool refusals in place of the setup fix: setup and CI are where that fix already
+# runs, so each caller names its own.
+gate_record_pinned_tools() { # <root> <hint> <tool>… -- <dir>…
+  local root hint record usage="Fix: call it as gate_record_pinned_tools <root> <hint> <tool>… -- <dir>…, with a hint that holds the caller's Fix:, at least one tool and at least one install directory"
   local -a tools=()
-  shift
+  # Checked before any shift: a call missing its arguments, or the old form whose first tool would pass
+  # as the hint, must never record anything, the root included.
+  if (($# < 5)) || [[ -z "$1" || "$2" != *"Fix: "* || "$3" == -- ]]; then
+    echo "✗ pinned tools: gate_record_pinned_tools needs a root, a hint holding a Fix:, tools, -- and directories. $usage" >&2
+    return 1
+  fi
+  root="$1" hint="$2"
+  shift 2
   while (($# > 0)) && [[ "$1" != -- ]]; do
     tools+=("$1")
     shift
   done
-  (($# > 0)) || { echo "✗ pinned tools: gate_record_pinned_tools needs -- before the directories. Fix: call it as gate_record_pinned_tools <root> <tool>… -- <dir>…" >&2; return 1; }
+  (($# > 1)) || { echo "✗ pinned tools: gate_record_pinned_tools needs -- and at least one directory after its tools. $usage" >&2; return 1; }
   shift
   gate_write_pinned_tools_record "$root" "$@" || return 1
-  if ! (ROOT="$root" gate_use_pinned_tools ${tools[@]+"${tools[@]}"}); then
+  if ! (ROOT="$root" gate_use_pinned_tools --hint "$hint" "${tools[@]}"); then
     record="$(gate_pinned_tools_record "$root")" && rm -f -- "$record"
-    echo "✗ pinned tools: removed the record the gate would refuse for the reason above. Fix: the one that reason names, then bash scripts/setup-agent-environment.sh" >&2
+    echo "✗ pinned tools: removed the record the gate would refuse for the reason above. $hint" >&2
     return 1
   fi
 }
 
 # The exact version mise.lock pins for <tool>; exactly one lock entry must name it.
-gate__locked_version() { # <root> <tool>
-  local versions
+gate__locked_version() { # <root> <tool> [<hint>]: <hint> ends the refusal (default: the local fix)
+  local versions hint="${3:-Fix: edit the pin in .mise.toml, run 'mise lock', then rerun repository setup}"
   versions="$(awk -v plain="[[tools.$2]]" -v quoted="[[tools.\"$2\"]]" '
     $0 == plain || $0 == quoted { inside = 1; next }
     /^\[/ { inside = 0 }
     inside && /^version = "[^"]+"$/ { sub(/^version = "/, ""); sub(/"$/, ""); print; inside = 0 }
   ' "$1/mise.lock")" || return 1
   if [[ -z "$versions" || "$versions" == *$'\n'* ]]; then
-    echo "✗ pinned tools: mise.lock must hold exactly one entry for $2 (found: ${versions:-none}). Fix: edit the pin in .mise.toml, run 'mise lock', then rerun repository setup" >&2
+    echo "✗ pinned tools: mise.lock must hold exactly one entry for $2 (found: ${versions:-none}). $hint" >&2
     return 1
   fi
   printf '%s' "$versions"
@@ -504,10 +524,10 @@ gate__reported_version() { # <tool> <bin> [<hint>]: <hint> ends the refusals (de
     osv-scanner) pattern='^osv-scanner version: ([0-9][0-9.]*)' ;;
     *) echo "✗ pinned tools: no version check for $1. Fix: add a pattern for $1 to gate__reported_version in gate/gate-lib.sh" >&2; return 1 ;;
   esac
-  out="$("$2" "${args[@]}")" || { echo "✗ pinned tools: $2 ${args[*]} failed. $hint" >&2; return 1; }
+  out="$("$2" "${args[@]}")" || { printf '✗ pinned tools: %q %s failed. %s\n' "$2" "${args[*]}" "$hint" >&2; return 1; }
   # A multi-line report (OSV-Scanner's) is read as one line.
   out="${out//$'\n'/ }"
-  [[ "$out" =~ $pattern ]] || { echo "✗ pinned tools: cannot read a version from $2 ${args[*]}: $out. $hint" >&2; return 1; }
+  [[ "$out" =~ $pattern ]] || { printf '✗ pinned tools: cannot read a version from %q %s: %s. %s\n' "$2" "${args[*]}" "$out" "$hint" >&2; return 1; }
   printf '%s' "${BASH_REMATCH[1]}"
 }
 
@@ -517,19 +537,20 @@ gate__reported_version() { # <tool> <bin> [<hint>]: <hint> ends the refusals (de
 # carry: a ':' in a PATH entry splits it and puts an empty entry, the current directory, on PATH. It is
 # never a shims directory. Setup checks each directory before recording it; the reader again.
 gate__check_pinned_dir() { # <dir> [<hint>]: <hint> ends each refusal (default: the setup fix)
-  local hint="${2:-Fix: bash scripts/setup-agent-environment.sh}"
+  local why hint="${2:-Fix: bash scripts/setup-agent-environment.sh}"
   if [[ "$1" != /* || ! -d "$1" ]]; then
-    echo "✗ pinned tools: install directory '$1' is not an existing absolute directory. $hint" >&2
-    return 1
+    why="is not an existing absolute directory"
+  elif gate__is_shims_dir "$1"; then
+    why="is a shims directory, whose tools run the version manager"
+  elif [[ "$1" == *[:\"\$\`\\]* || "$1" == *[[:cntrl:]]* ]]; then
+    why="holds a character PATH or the export line cannot carry"
+  else
+    return 0
   fi
-  if gate__is_shims_dir "$1"; then
-    echo "✗ pinned tools: install directory '$1' is a shims directory, whose tools run the version manager. $hint" >&2
-    return 1
-  fi
-  if [[ "$1" == *[:\"\$\`\\]* || "$1" == *[[:cntrl:]]* ]]; then
-    echo "✗ pinned tools: install directory '$1' holds a character PATH or the export line cannot carry. $hint" >&2
-    return 1
-  fi
+  # The one refusal prints the name escaped (printf %q), so a control character in it cannot rewrite
+  # the line that refuses it.
+  printf '✗ pinned tools: install directory %q %s. %s\n' "$1" "$why" "$hint" >&2
+  return 1
 }
 
 # Require <bin> to be <tool> at exactly its mise.lock version. The secrets scanner's bytes are checked
@@ -540,7 +561,7 @@ gate__require_locked_version() { # <root> <tool> <bin> [<hint>]: <hint> ends the
   if [[ "$2" == gitleaks ]]; then gate__verify_gitleaks_bin "$3" "${4:-}" || return 1; fi
   have="$(gate__reported_version "$2" "$3" "${4:-}")" || return 1
   [[ "$have" == "$want" ]] || {
-    echo "✗ pinned tools: $3 reports $2 $have, but mise.lock pins $2 $want. $hint" >&2
+    printf '✗ pinned tools: %q reports %s %s, but mise.lock pins %s %s. %s\n' "$3" "$2" "$have" "$2" "$want" "$hint" >&2
     return 1
   }
 }
@@ -580,44 +601,57 @@ gate__is_shims_dir() { # <dir>
 # PATH is split from NUL-terminated input, so an entry holding a newline stays one entry. An entry
 # that starts with ~ is refused too: Bash expands it when it looks a command up, other programs do
 # not, so it cannot be resolved here and might name a shims directory.
-gate_refuse_mise_shims() {
-  local entry found=0 tilde=0
+gate_refuse_mise_shims() { # [<hint>]: <hint> is the fix for a shims entry (default: the local fix)
+  local entry found=0 tilde=0 hint="${1:-Fix: remove it from PATH (drop the shims activation from your shell profile, or the line that adds it), then use the export PATH line repository setup printed.}"
   local -a entries
   IFS=: read -r -d '' -a entries < <(printf '%s\0' "$PATH") || true
   for entry in "${entries[@]}"; do
     if [[ "$entry" == "~"* ]]; then
-      echo "✗ PATH entry $entry starts with ~, which only Bash expands, so it cannot be checked for a shims directory." >&2
+      printf '✗ PATH entry %q starts with ~, which only Bash expands, so it cannot be checked for a shims directory.\n' "$entry" >&2
       tilde=1
       continue
     fi
     gate__is_shims_dir "$entry" || continue
-    echo "✗ PATH holds the shims directory $entry. Tools run from their install directories, never through a shim." >&2
+    printf '✗ PATH holds the shims directory %q. Tools run from their install directories, never through a shim.\n' "$entry" >&2
     found=1
   done
   ((tilde == 0)) || echo "  Fix: write each such PATH entry as an absolute path." >&2
-  ((found == 0)) || echo "  Fix: remove it from PATH (drop the shims activation from your shell profile, or the line that adds it), then use the export PATH line repository setup printed." >&2
+  ((found == 0)) || echo "  $hint" >&2
   ((found == 0 && tilde == 0))
 }
 
 # Put the recorded pinned-tool directories first on PATH, then require each named tool (a mise.lock
 # name: node, uv, gitleaks, jq, zizmor, osv-scanner) to resolve inside them at exactly its mise.lock
 # version.
-# GATE_PINNED_PATH holds the recorded directories as one PATH prefix (setup prints it).
-gate_use_pinned_tools() { # [<tool>…]
-  local root="${ROOT:-$PWD}" record dir entry tool bin joined kept=""
+# GATE_PINNED_PATH holds the recorded directories as one PATH prefix (setup prints it). --hint <hint>
+# is gate_record_pinned_tools' check of the record it just wrote: <hint> ends the record and tool
+# refusals in place of the setup fix, and a refused directory names the writer's backstop fix.
+gate_use_pinned_tools() { # [--hint <hint>] [<tool>…]
+  local root="${ROOT:-$PWD}" record dir entry tool bin joined kept="" given=""
   local -a dirs entries
   local -A recorded=()
+  if [[ "${1:-}" == --hint ]]; then
+    # A hint without a Fix: would be a tool name swallowed as the hint, and that tool never checked.
+    if (($# < 2)) || [[ "$2" != *"Fix: "* ]]; then
+      echo "✗ pinned tools: gate_use_pinned_tools --hint needs a hint holding a Fix:. Fix: call it as gate_use_pinned_tools --hint '<context>. Fix: <what to do>' <tool>…" >&2
+      return 1
+    fi
+    given="$2"
+    shift 2
+  fi
+  # The refusals below default to the setup fix; the checks they call keep their own defaults.
+  local hint="${given:-Fix: bash scripts/setup-agent-environment.sh}"
   gate_refuse_mise_shims || return 1
   record="$(gate_pinned_tools_record "$root")" || return 1
   if [[ ! -f "$record" ]]; then
-    echo "✗ pinned tools: no record for the current .mise.toml and mise.lock ($record). The pins changed since setup, or setup never ran in this clone." >&2
-    echo "  Fix: bash scripts/setup-agent-environment.sh" >&2
+    printf '✗ pinned tools: no record for the current .mise.toml and mise.lock (%q). The pins changed since setup, or setup never ran in this clone.\n' "$record" >&2
+    echo "  $hint" >&2
     return 1
   fi
   mapfile -t dirs <"$record"
-  ((${#dirs[@]} > 0)) || { echo "✗ pinned tools: record $record is empty. Fix: bash scripts/setup-agent-environment.sh" >&2; return 1; }
+  ((${#dirs[@]} > 0)) || { printf '✗ pinned tools: record %q is empty. %s\n' "$record" "$hint" >&2; return 1; }
   for dir in "${dirs[@]}"; do
-    gate__check_pinned_dir "$dir" || return 1
+    gate__check_pinned_dir "$dir" "${given:+$GATE__RECORDED_DIR_FIX}" || return 1
     recorded[$dir]=1
   done
   # Recorded directories go first exactly once, so repeated calls do not grow PATH. An empty entry
@@ -632,14 +666,14 @@ gate_use_pinned_tools() { # [<tool>…]
   GATE_PINNED_PATH="$joined"
   for tool in "$@"; do
     bin="$(type -P "$tool")" || {
-      echo "✗ pinned tools: $tool is not in any recorded directory or on PATH. Fix: bash scripts/setup-agent-environment.sh" >&2
+      echo "✗ pinned tools: $tool is not in any recorded directory or on PATH. $hint" >&2
       return 1
     }
     [[ -n "${recorded[${bin%/*}]:-}" ]] || {
-      echo "✗ pinned tools: $tool resolves to $bin, outside the recorded pinned directories. Fix: bash scripts/setup-agent-environment.sh" >&2
+      printf '✗ pinned tools: %s resolves to %q, outside the recorded pinned directories. %s\n' "$tool" "$bin" "$hint" >&2
       return 1
     }
-    gate__require_locked_version "$root" "$tool" "$bin" || return 1
+    gate__require_locked_version "$root" "$tool" "$bin" "$given" || return 1
   done
   (($# == 0)) || echo "• pinned tools: $* (mise.lock versions)" >&2
 }
