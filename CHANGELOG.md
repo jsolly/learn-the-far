@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-06
+
+- `scripts/check-mise-installs.sh` checks each tool's install directory before running the tool in it, so Bash never prints its own error naming a refused directory raw. The pinned-tools refusals print the paths and PATH entries they name escaped (`printf %q`): install directories, the record, a checkout root, a shims or `~` PATH entry, a tool binary and CI's installs directory; a tool's own version output is still printed as it reports it. Every pinned-tools refusal names a fix for where it runs. Setup and CI no longer tell themselves to rerun setup: `gate_record_pinned_tools` takes the caller's fix, and refuses before recording anything a call with no root, a hint that holds no `Fix:` (so the old call form, without a hint, is refused), no tools or no directories; `gate_use_pinned_tools --hint` likewise refuses a hint that holds no `Fix:`; CI's shims, lock, directory, version and gitleaks refusals each name a fix for the job; setup names the exact mise version directory to delete (the link to remove, not its target, for a `mise link` install), or a non-deleting fix when the install is outside it, and for gitleaks first names the pin and gate-lib hashes that must agree, a `.mise.toml` fix that keeps local edits and, on an unsupported platform, every place a new platform must be added. Tests assert each refusal's `Fix:` line. The hook bundle changes, so rerun setup after merge.
+
 ## 2026-12-05
 
 - Update dev dependency `cross-spawn` to 7.1.1. Remove `osv-scanner.toml` and its documented deepmerge acceptance: OSV withdrew GHSA-gcqx-w48m-w2h4 on 16 November, so OSV-Scanner now runs with no ignored advisories.
